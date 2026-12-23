@@ -1,0 +1,6 @@
+.build/
+veilstone
+veilstone.exe
+dist/
+.DS_Store
+__pycache__/
