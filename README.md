@@ -1,10 +1,10 @@
 # Veilstone 0.1.0
 
-Veilstone 是一款采用 [MIT 许可证](LICENSE) 的离线文件压缩加密工具。命令行试用版支持 Apple Silicon Mac 和 Windows x64。无需安装，不联网。使用文件副本试用，重要数据请保留独立备份。
+Veilstone 是一款离线压缩加密工具。输入密码后，就能将一个文件或整个文件夹压缩并加密为单个文件。原始文件名和目录结构也会加密。你可以单独校验加密文件的完整性，或将内容还原到新目录。
 
-本仓库提供源码和构建脚本。可执行文件和试用包由本地构建生成。两个版本使用相同的 v1 容器，跨平台时请采用双方都允许的文件名。
+命令行试用版支持 Apple Silicon Mac 和 Windows x64，运行时无需安装或联网。两个平台可以互相解密文件，跨平台使用时请选用两边都支持的文件名。请先用文件副本试用，重要数据请保留独立备份。
 
-**Windows 用户**可在 Mac 上运行 `sh scripts/package-windows.sh` 生成 `dist/Veilstone-0.1.0-Windows-x64.zip`。将试用包复制到 Windows 并完整解压，双击 `Veilstone-Test.cmd` 完成自测，再打开 `veilstone.exe`。详见 [Windows 操作说明](windows/README.md)。
+本仓库提供源码和构建脚本。已有 Windows 试用包的用户可参阅 [Windows 操作说明](windows/README.md)。
 
 ## Mac 首次试用
 
@@ -50,14 +50,6 @@ v1 以 libarchive 写入受限 PAX TAR 流，经 Zstandard 级别 3 压缩，随
 源码版在 macOS 上使用 Xcode Command Line Tools，执行 `make` 即可构建。首次构建会从上游下载固定版本并检查 SHA-256，只在项目内的 `.build` 构建静态依赖。运行 `make test` 执行回归测试，`VEILSTONE_LARGE=1 make test` 额外执行 1 GiB 往返测试。发布包已含可执行文件，无需构建。第三方许可随附于 `Notices`。
 
 依赖为 libsodium 1.0.23、Zstandard 1.6.0 和 libarchive 3.8.12。程序采用本地临时签名，未经 Apple 公证。
-
-## 在 Mac 上构建 Windows 版
-
-`make windows` 使用 LLVM-MinGW 交叉编译 x64 控制台程序，产物为项目根目录的 `veilstone.exe`。脚本下载并校验固定版本的依赖，将它们保存在 `.build/windows`，不修改系统安装。Windows 与 Mac 两端共用归档和加密实现。
-
-`sh scripts/package-windows.sh` 生成 Windows ZIP 与 SHA-256 校验文件。打包时使用 Mac 版加密公开样本，供 Windows 自测脚本验证互操作性。自测使用公开测试密码，不能用于保护个人资料。
-
-双向兼容性测试见 `tests/test_windows.py`。在能运行 Windows x64 程序的 Wine 测试环境中，设置 `WINE` 为 wine 可执行文件路径，使用独立的 `WINEPREFIX`，执行 `VEILSTONE_LARGE=1 python3 tests/test_windows.py`。脚本仅使用临时样本。
 
 ## 开源许可
 
