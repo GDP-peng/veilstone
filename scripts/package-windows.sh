@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(dir=".build") as tmp:
     notices.mkdir()
     (content / "veilstone.exe").write_bytes(Path("veilstone.exe").read_bytes())
     (content / "LICENSE").write_bytes(Path("LICENSE").read_bytes())
-    for path in (Path("windows/README.md"), Path("windows/Veilstone-Test.cmd")):
+    for path in (Path("windows/README.md"), Path("windows/README.en.md"), Path("windows/Veilstone-Test.cmd")):
         text = path.read_text().replace("\n", "\r\n")
         (content / path.name).write_bytes(text.encode("ascii" if path.suffix == ".cmd" else "utf-8-sig"))
     (sample / "sample.txt").write_bytes(Path("试用样本.txt").read_text().replace("\n", "\r\n").encode("utf-8-sig"))

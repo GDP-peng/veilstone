@@ -1,5 +1,7 @@
 # Veilstone 0.1.0 · Windows x64
 
+**简体中文** | [English](README.en.md)
+
 适用于 Windows 10 和 11 的 64 位电脑。请先完整解压 ZIP。日常使用只需 veilstone.exe，无需安装或管理员权限。
 
 ## 第一次使用
