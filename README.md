@@ -1,6 +1,6 @@
 # Veilstone 0.1.0
 
-适用于 Apple Silicon Mac 和 Windows x64 的离线命令行试用版。无需安装，不联网。使用文件副本试用，重要数据请保留独立备份。
+Veilstone 是一款采用 [MIT 许可证](LICENSE) 的离线文件压缩加密工具。命令行试用版支持 Apple Silicon Mac 和 Windows x64。无需安装，不联网。使用文件副本试用，重要数据请保留独立备份。
 
 本仓库提供源码和构建脚本。可执行文件和试用包由本地构建生成。两个版本使用相同的 v1 容器，跨平台时请采用双方都允许的文件名。
 
@@ -58,3 +58,9 @@ v1 以 libarchive 写入受限 PAX TAR 流，经 Zstandard 级别 3 压缩，随
 `sh scripts/package-windows.sh` 生成 Windows ZIP 与 SHA-256 校验文件。打包时使用 Mac 版加密公开样本，供 Windows 自测脚本验证互操作性。自测使用公开测试密码，不能用于保护个人资料。
 
 双向兼容性测试见 `tests/test_windows.py`。在能运行 Windows x64 程序的 Wine 测试环境中，设置 `WINE` 为 wine 可执行文件路径，使用独立的 `WINEPREFIX`，执行 `VEILSTONE_LARGE=1 python3 tests/test_windows.py`。脚本仅使用临时样本。
+
+## 开源许可
+
+Veilstone 的原创代码和文档采用 [MIT 许可证](LICENSE)，允许使用、修改、分发及商用。分发副本或软件的实质性部分时，请保留版权声明和许可声明。
+
+第三方组件沿用各自的许可条款，详见 [Notices](Notices/) 和各平台发行包中的第三方声明。

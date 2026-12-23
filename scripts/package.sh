@@ -12,7 +12,7 @@ from pathlib import Path
 
 with tempfile.TemporaryDirectory(dir=".build") as stage:
     package = Path(stage) / "release.zip"
-    files = ["veilstone", "Veilstone.command", "试用样本.txt", "README.md"]
+    files = ["veilstone", "Veilstone.command", "试用样本.txt", "README.md", "LICENSE"]
     files.extend(sorted(Path("Notices").glob("*.txt")))
     with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in files:
