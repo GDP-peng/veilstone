@@ -3,9 +3,12 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <fcntl.h>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <sys/stat.h>
@@ -30,6 +33,7 @@ struct FD {
 };
 
 void checkCancelled();
+void setCancelled(bool value);
 void installSignals();
 [[noreturn]] void ioError(const std::string& context);
 std::string display(const std::string& raw);
@@ -55,6 +59,7 @@ void setModified(int fd, int64_t seconds, long nsec);
 bool readLine(std::string& text);
 constexpr int sourceRoot = -100;
 #else
+constexpr int sourceRoot = AT_FDCWD;
 struct stat fileStatus(int fd);
 void requireUnchanged(int fd, const struct stat& before);
 inline std::string pathText(const fs::path& path) { return path.string(); }
@@ -96,7 +101,6 @@ struct Password {
 void readWindowsPassword(Password& password, const char* prompt);
 #endif
 
-// Version 1 uses one fixed KDF profile; each stream gets fresh random parameters.
 using Header = std::array<Byte, crypto_secretstream_xchacha20poly1305_HEADERBYTES>;
 using Salt = std::array<Byte, crypto_pwhash_SALTBYTES>;
 struct Key {
@@ -106,14 +110,46 @@ struct Key {
     ~Key() { sodium_memzero(bytes.data(), bytes.size()); }
 };
 
+struct Stats {
+    uint64_t files = 0, folders = 0, bytes = 0;
+    bool operator==(const Stats&) const = default;
+    uint64_t items() const { return files + folders; }
+};
+
+enum class Step { Prepare, Scan, Compress, Verify, Extract, Save, Complete };
+struct Progress {
+    Step step = Step::Prepare;
+    Stats done, total;
+    uint64_t checked = 0, archiveSize = 0;
+    std::string current;
+    int percent() const;
+    const char* title() const;
+};
+using Observer = std::function<void(const Progress&)>;
+struct Tracker {
+    const Observer& notify;
+    Progress state{};
+    void update() const { if (notify) notify(state); }
+    void begin(Step step) { state.step = step; update(); }
+    void item(const std::string& name) { state.current = name; update(); }
+    void advance(uint64_t n) { state.done.bytes += n; update(); }
+    void finishItem(bool dir) {
+        if (dir) ++state.done.folders;
+        else ++state.done.files;
+        update();
+    }
+};
+std::string units(uint64_t bytes);
+
 constexpr size_t blockSize = 256 * 1024;
 constexpr size_t overhead = crypto_secretstream_xchacha20poly1305_ABYTES;
+
 class Stream {
 protected:
     int fd;
     crypto_secretstream_xchacha20poly1305_state state{};
     std::vector<Byte> plain, cipher;
-    explicit Stream(int fd) : fd(fd), plain(blockSize), cipher(blockSize + overhead) {}
+    explicit Stream(int file);
     Stream(const Stream&) = delete;
     ~Stream();
 };
@@ -122,31 +158,38 @@ class Encoder : private Stream {
     size_t used = 0;
     void push(bool final);
 public:
-    Encoder(int file, const Password& password);
+    Encoder(int file, const Password& password, const Stats& totals);
     void append(const void* input, size_t size);
-    void finish() { push(true); }
+    void finish();
 };
 
 class Decoder : private Stream {
-    bool ended = false;
+    uint64_t remaining;
+    bool first = true, ended = false;
+    Stats totals{};
+    std::span<const Byte> readRecord();
 public:
-    Decoder(int file, const Header& header, const Key& key);
+    Decoder(int file, uint64_t length, const Header& header, const Key& key);
     std::span<const Byte> next();
-    void verify();
+    Stats verify(Tracker* progress = nullptr, bool extracting = false);
 };
 
-struct Stats {
-    uint64_t files = 0, folders = 0, bytes = 0;
-};
-Stats pack(int fd, const std::string& base, Encoder& sink);
-Stats unpack(Decoder& source, int targetDir);
+Stats measure(int fd, const std::string& base, Tracker& progress);
+void pack(int fd, const std::string& base, Encoder& sink, Tracker& progress);
+void unpack(Decoder& source, int targetDir, Tracker& progress);
 
-enum class Action { Encrypt, Decrypt, Verify };
+enum class Action { Compress, Extract, Verify };
 struct Options {
     Action action;
     fs::path input;
     fs::path output;
     bool automated = false;
 };
-fs::path run(Options options);
+struct Result {
+    fs::path output;
+    Stats stats;
+    uint64_t size = 0;
+};
+fs::path automaticOutput(Action action, const fs::path& directory);
+Result process(const Options& options, Password* provided, const Observer& observer);
 } // namespace veil

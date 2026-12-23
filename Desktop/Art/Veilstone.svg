@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="base" x2=".9" y2="1">
+      <stop stop-color="#18c6ae"/><stop offset=".54" stop-color="#009989"/><stop offset="1" stop-color="#006055"/>
+    </linearGradient>
+    <linearGradient id="light" x1="1" x2=".2" y2=".85">
+      <stop stop-color="#ffffff"/><stop offset="1" stop-color="#aaf8df"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="31" fill="url(#base)"/>
+  <rect x="5" y="5" width="118" height="118" rx="30" fill="none" stroke="#fff" stroke-opacity=".15" stroke-width="2"/>
+  <path d="M20 43L36 27H55L64 44L73 27H92L108 43L64 104Z" fill="#004f49" opacity=".22" transform="translate(0 3)"/>
+  <path d="M20 43L36 27H55L64 44L73 27H92L108 43L64 104Z" fill="#6be4c6"/>
+  <path d="M20 43L36 27L64 76V104Z" fill="#fbfffd"/>
+  <path d="M36 27H55L64 44L64 76Z" fill="#a1f5da"/>
+  <path d="M64 44L73 27H92L64 76Z" fill="#52c3ad"/>
+  <path d="M64 76L92 27L108 43L64 104Z" fill="url(#light)"/>
+  <path d="M20 43H45L36 27Z M83 43H108L92 27Z" fill="#fff"/>
+  <path d="M20 43L64 76V104Z" fill="#cff8ec"/>
+  <path d="M64 76L108 43L64 104Z" fill="#91e6d2"/>
+</svg>

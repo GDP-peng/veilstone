@@ -1,27 +1,26 @@
 #include "Veilstone.hpp"
+#include "BuildInfo.h"
 #include <clocale>
 #include <cstring>
 #include <fcntl.h>
-#include <iomanip>
+#include <chrono>
 #include <iostream>
-#include <sstream>
 
 namespace veil {
 namespace {
 #ifdef _WIN32
-constexpr char version[] = "Veilstone 0.1.0  ·  Windows x64";
+constexpr char version[] = "Veilstone " VEILSTONE_VERSION "  ·  Windows x64  ·  " VEILSTONE_AUTHOR;
 #else
-constexpr char version[] = "Veilstone 0.1.0  ·  macOS arm64";
-constexpr int sourceRoot = AT_FDCWD;
+constexpr char version[] = "Veilstone " VEILSTONE_VERSION "  ·  macOS arm64  ·  " VEILSTONE_AUTHOR;
 bool readLine(std::string& text) { return static_cast<bool>(std::getline(std::cin, text)); }
 #endif
 constexpr char helpText[] = R"(
-本地文件压缩加密   默认保留原件，不覆盖已有文件
+本地压缩加密  ·  必须输入密码   默认保留原件，不覆盖已有文件
 
   ./veilstone                              进入交互模式，可拖入路径
-  ./veilstone encrypt 文件或文件夹 [-o 新文件]  压缩加密，默认输出随机名称
-  ./veilstone verify 加密文件                 只验证密码和完整性
-  ./veilstone decrypt 加密文件 [-o 新目录]    验证后还原，默认新建目录
+  ./veilstone compress 文件或文件夹 [-o 新文件]  压缩并加密，亦可使用 encrypt
+  ./veilstone extract 压缩包 [-o 新目录]      解密并解压，亦可使用 decrypt
+  ./veilstone verify 压缩包                   校验文件完整性
   ./veilstone compare 原件 还原文件           逐字节比较两个普通文件
 
 输出默认保存在输入旁边。一次处理一个文件或整个文件夹。
@@ -29,24 +28,37 @@ constexpr char helpText[] = R"(
 不要将密码放在命令行参数中。密码遗失无法重置。
 )";
 
-std::string units(uint64_t bytes) {
-    const char* labels[] = {"B", "KiB", "MiB", "GiB", "TiB"};
-    double amount = static_cast<double>(bytes);
-    int i = 0;
-    while (amount >= 1024 && i < 4) { amount /= 1024; ++i; }
-    std::ostringstream result;
-    result << std::fixed << std::setprecision(i == 0 ? 0 : 2) << amount << ' ' << labels[i];
-    return result.str();
-}
+// Leave redirected output stable for scripts. Refresh an interactive terminal at most 10 times/sec.
+struct ConsoleProgress {
+    Step last = Step::Prepare;
+    size_t previousLength = 0;
+    std::chrono::steady_clock::time_point next{};
+    void operator()(const Progress& p) {
+        auto now = std::chrono::steady_clock::now();
+        if (p.step == last && now < next) return;
+        last = p.step;
+        next = now + std::chrono::milliseconds(100);
+        std::string line = std::string("  ") + p.title() + "  ";
+        if (p.step == Step::Scan) line += std::to_string(p.done.items()) + " 项  " + units(p.done.bytes);
+        else {
+            line += "总进度 " + std::to_string(p.percent()) + "%";
+            if (p.step == Step::Verify) line += "  " + units(p.checked) + " / " + units(p.archiveSize);
+            if (p.step == Step::Compress || p.step == Step::Extract)
+                line += "  " + units(p.done.bytes) + " / " + units(p.total.bytes) +
+                        "  " + std::to_string(p.done.items()) + "/" + std::to_string(p.total.items()) + " 项";
+        }
+        std::cerr << '\r' << line;
+        if (previousLength > line.size()) std::cerr << std::string(previousLength - line.size(), ' ');
+        previousLength = line.size();
+        std::cerr << (p.step == Step::Complete ? "\n" : "\r") << std::flush;
+    }
+};
 
-void note(const std::string& text) {
-    if (::isatty(STDERR_FILENO)) std::cerr << "  " << text << '\n';
-}
-
-void report(const Stats& stats, uint64_t size, bool encrypted) {
-    std::cerr << (encrypted ? "已加密" : "已还原") << "  " << stats.files << " 个文件  ·  "
-              << stats.folders << " 个文件夹  ·  " << units(stats.bytes);
-    if (encrypted) std::cerr << " → " << units(size);
+void report(const Result& result, bool compress) {
+    const auto& stats = result.stats;
+    std::cerr << (compress ? "已压缩并加密" : "已解压")
+              << "  " << stats.files << " 个文件  ·  " << stats.folders << " 个文件夹  ·  " << units(stats.bytes);
+    if (compress) std::cerr << " → " << units(result.size);
     std::cerr << '\n';
 }
 
@@ -78,16 +90,11 @@ void compareFiles(const fs::path& left, const fs::path& right) {
     std::cout << "比对通过  ·  两个文件逐字节一致。" << std::endl;
 }
 
-fs::path stripLastSlash(fs::path p) {
-    while (!p.empty() && p != p.root_path() && p.filename().empty()) p = p.parent_path();
-    return p;
-}
-
 Options parse(int argc, char** argv) {
     Options options{};
     const std::string action = argv[1];
-    if (action == "encrypt") options.action = Action::Encrypt;
-    else if (action == "decrypt") options.action = Action::Decrypt;
+    if (action == "encrypt" || action == "compress") options.action = Action::Compress;
+    else if (action == "decrypt" || action == "extract") options.action = Action::Extract;
     else if (action == "verify") options.action = Action::Verify;
     else throw Error("未知命令，请运行 ./veilstone --help 查看用法。");
 
@@ -127,21 +134,34 @@ fs::path dropped(std::string str) {
 #endif
 }
 
+fs::path run(const Options& options) {
+    Observer progress;
+    if (::isatty(STDERR_FILENO)) progress = ConsoleProgress{};
+    auto result = process(options, nullptr, progress);
+    if (options.action == Action::Verify) {
+        std::cout << "校验通过  ·  密码正确，加密数据完整。" << std::endl;
+    } else {
+        report(result, options.action == Action::Compress);
+        printPath(result.output);
+    }
+    return result.output;
+}
+
 void interactive() {
     std::cerr << "\n  " << version << "\n  本地处理  ·  保留原件  ·  忘记密码无法恢复\n";
     fs::path recent;
     while (true) {
         checkCancelled();
-        std::cerr << "\n  1  压缩加密     2  解密还原     3  校验文件     Q  退出\n  选择操作 [1]  ";
+        std::cerr << "\n  1  压缩并加密     2  解压文件     3  校验文件     Q  退出\n  选择操作 [1]  ";
         std::string choice, text;
         if (!readLine(choice) || choice == "Q" || choice == "q") return;
         Options options{};
-        if (choice.empty() || choice == "1") options.action = Action::Encrypt;
-        else if (choice == "2") options.action = Action::Decrypt;
+        if (choice.empty() || choice == "1") options.action = Action::Compress;
+        else if (choice == "2") options.action = Action::Extract;
         else if (choice == "3") options.action = Action::Verify;
         else { std::cerr << "  请输入 1、2、3 或 Q。\n"; continue; }
-        const bool reuse = options.action != Action::Encrypt && !recent.empty();
-        std::cerr << ((options.action == Action::Encrypt) ? "  拖入一个文件或文件夹" : "  拖入加密文件");
+        const bool reuse = options.action != Action::Compress && !recent.empty();
+        std::cerr << ((options.action == Action::Compress) ? "  拖入一个文件或文件夹" : "  拖入压缩包");
         if (reuse) std::cerr << "（直接回车使用 " << display(pathText(recent.filename())) << "）";
         std::cerr << "，按回车继续  ";
         if (!readLine(text)) return;
@@ -149,7 +169,7 @@ void interactive() {
         try {
             options.input = text.empty() ? recent : dropped(text);
             const auto result = run(options);
-            recent = options.action == Action::Encrypt ? result : options.input;
+            recent = options.action == Action::Compress ? result : options.input;
         } catch (const std::exception& error) {
             checkCancelled();
             std::cerr << "  未完成  " << display(error.what()) << '\n';
@@ -158,73 +178,6 @@ void interactive() {
 }
 } // namespace
 
-fs::path run(Options opts) {
-    const bool encrypt = opts.action == Action::Encrypt;
-    const bool verify = opts.action == Action::Verify;
-    auto src = stripLastSlash(fs::absolute(opts.input));
-    if (src.filename() == "." || src.filename() == "..") src = fs::canonical(src);
-    if (src.filename().empty()) throw Error("请选择单个文件或文件夹。");
-    auto input = openSource(sourceRoot, src);
-    const auto initial = fileStatus(input.fd);
-    const bool folder = S_ISDIR(initial.st_mode);
-    if (folder && !encrypt) throw Error("请选择单个加密文件。");
-
-    if (encrypt) {
-        Destination out(opts.output.empty() ? src.parent_path() / randomName() : opts.output);
-        if (folder) out.rejectInside(input.fd);
-        Password password;
-        password.read(opts.automated, true);
-        note("正在压缩并加密…");
-        Staging stage(out, false);
-        Encoder stream(stage.handle.fd, password);
-        sodium_memzero(password.value.data(), password.value.size());
-        auto stats = pack(input.fd, pathText(src.filename()), stream);
-        auto size = fileStatus(stage.handle.fd).st_size;
-        stage.publish();
-        report(stats, size, true);
-        printPath(out.path);
-        return out.path;
-    }
-
-    Salt salt{};
-    Header header{};
-    if (readBlock(input.fd, salt.data(), salt.size()) != salt.size() ||
-        readBlock(input.fd, header.data(), header.size()) != header.size() ||
-        initial.st_size < static_cast<off_t>(salt.size() + header.size() + overhead))
-        throw Error("输入过短，无法读取完整的加密文件。");
-
-    Password password;
-    password.read(opts.automated, false);
-    note("正在验证密码和完整性…");
-    const Key key(password, salt);
-    sodium_memzero(password.value.data(), password.value.size());
-    // Authenticate the entire source before staging any plaintext. A second
-    // authenticated pass prevents a file swap or edit between verification and extraction.
-    Decoder(input.fd, header, key).verify();
-    requireUnchanged(input.fd, initial);
-    if (verify) {
-        std::cout << "校验通过  ·  密码正确，加密数据完整。" << std::endl;
-        return {};
-    }
-    checkCancelled();
-    Destination out(opts.output.empty() ? src.parent_path() / ("restored-" + randomName().substr(0, 8))
-                                        : stripLastSlash(opts.output));
-#ifdef _WIN32
-    if (::_lseeki64(input.fd, static_cast<int64_t>(salt.size() + header.size()), SEEK_SET) < 0)
-#else
-    if (::lseek(input.fd, static_cast<off_t>(salt.size() + header.size()), SEEK_SET) < 0)
-#endif
-        ioError("无法重新读取加密文件");
-    note("校验通过，正在还原…");
-    Staging stage(out, true);
-    Decoder stream(input.fd, header, key);
-    const auto stats = unpack(stream, stage.handle.fd);
-    requireUnchanged(input.fd, initial);
-    stage.publish();
-    report(stats, 0, false);
-    printPath(out.path);
-    return out.path;
-}
 } // namespace veil
 
 #ifdef _WIN32

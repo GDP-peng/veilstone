@@ -4,3 +4,6 @@ veilstone.exe
 dist/
 .DS_Store
 __pycache__/
+
+Veilstone.app/
+Veilstone-Desktop.exe

@@ -14,15 +14,15 @@ PASS = ("Mac Windows 密码 " + secrets.token_hex(12) + " 👋 ").encode()
 
 
 def call(tool, action, *args, password=PASS, fail=False):
-    cmd = [*tool, action, "--password-stdin", *map(str, args)]
+    cmd = [*tool, action, *(["--password-stdin"] if password is not None else []), *map(str, args)]
     # Wine service processes can keep pipe handles open after the program exits.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-        r = subprocess.run(cmd, input=password + b"\r\n", stdout=stdout, stderr=stderr, timeout=100)
+        r = subprocess.run(cmd, input=password + b"\r\n" if password is not None else b"", stdout=stdout, stderr=stderr, timeout=100)
         stdout.seek(0)
         stderr.seek(0)
         out, err = stdout.read(), stderr.read()
     assert r.returncode == int(fail), (cmd, r.returncode, out, err.decode(errors="replace")[-1200:])
-    assert password not in out + err
+    assert not password or password not in out + err
     assert not list(Path(".").rglob(".veilstone-*.tmp"))
     return out.decode("utf8").strip()
 
@@ -48,12 +48,20 @@ def test():
     for origin, dest, label in [(MAC, WINDOWS, "mac-win"), (WINDOWS, MAC, "win-mac"),
                                 (WINDOWS, WINDOWS, "win-win")]:
         encrypted, restored = label + ".encrypted", label + "-restored"
-        call(origin, "encrypt", data, "-o", encrypted)
+        call(origin, "compress" if label != "win-win" else "encrypt", data, "-o", encrypted)
         call(dest, "verify", encrypted)
-        call(dest, "decrypt", encrypted, "-o", restored)
+        call(dest, "extract" if label != "win-win" else "decrypt", encrypted, "-o", restored)
         assert tree(Path(restored) / data) == initial
         assert tree(data) == initial
-        print(label, "all file digests and directories match", flush=True)
+        print(label, "encrypted file digests and directories match", flush=True)
+
+    for command in ("compress", "encrypt", "verify", "extract", "decrypt"):
+        source = data if command in ("encrypt", "compress") else Path("mac-win.encrypted")
+        for password in (None, b""):
+            before = set(Path(".").iterdir())
+            call(WINDOWS, command, source, password=password, fail=True)
+            assert before == set(Path(".").iterdir())
+    print("missing and empty passwords rejected without output", flush=True)
 
     path = Path("mac-win.encrypted")
     call(WINDOWS, "decrypt", path, "-o", "failed", password=b"wrong", fail=True)

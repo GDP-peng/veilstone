@@ -1,4 +1,5 @@
 #include "Veilstone.hpp"
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -9,8 +10,9 @@
 
 namespace veil {
 namespace {
-volatile sig_atomic_t interrupted = 0;
-void stop(int) { interrupted = 1; }
+std::atomic<bool> interrupted{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
+void stop(int) { interrupted = true; }
 constexpr int directoryFlags = O_CLOEXEC | O_RDONLY | O_DIRECTORY | O_NOFOLLOW;
 
 bool same(const struct stat& a, const struct stat& b) {
@@ -38,6 +40,8 @@ void installSignals() {
     sigemptyset(&action.sa_mask);
     for (const int sig : {SIGINT, SIGTERM, SIGHUP}) ::sigaction(sig, &action, nullptr);
 }
+
+void setCancelled(bool value) { interrupted = value; }
 
 void checkCancelled() {
     if (interrupted) throw Error("操作已取消。");
@@ -79,8 +83,10 @@ struct stat fileStatus(int fd) {
 
 void requireUnchanged(int fd, const struct stat& before) {
     const auto after = fileStatus(fd);
+    // macOS can attach access metadata to a folder on first use. Track its
+    // directory entries via size/mtime, and retain the ctime guard on file data.
     if (before.st_size != after.st_size || !sameTime(before.st_mtimespec, after.st_mtimespec) ||
-        !sameTime(before.st_ctimespec, after.st_ctimespec))
+        (!S_ISDIR(before.st_mode) && !sameTime(before.st_ctimespec, after.st_ctimespec)))
         throw Error("处理期间源文件或目录发生变化，请重试。");
 }
 
@@ -129,7 +135,7 @@ Destination::Destination(fs::path target) : path(fs::absolute(target)), parent(-
         throw Error("输出需要指定一个尚不存在的名称。");
     path = fs::canonical(path.parent_path()) / name;
     parent.fd = ::open(path.parent_path().c_str(), directoryFlags);
-    if (parent.fd < 0) ioError("无法打开输出位置");
+    if (parent.fd < 0) ioError("无法打开保存位置，请选择可写入的文件夹");
     ensureUnused(parent.fd, name);
 }
 
@@ -139,7 +145,9 @@ void Destination::rejectInside(int inputDir) const {
     while (true) {
         const auto now = fileStatus(here.fd);
         if (same(now, root)) throw Error("请将输出放在源文件夹之外。");
-        FD up(::openat(here.fd, "..", directoryFlags));
+        // Only identity is needed to reject a destination inside the input.
+        // Do not request permission to list the contents of every ancestor.
+        FD up(::openat(here.fd, "..", O_SEARCH | O_NOFOLLOW | O_CLOEXEC));
         if (up.fd < 0) ioError("无法确认输出位置");
         if (same(now, fileStatus(up.fd))) return;
         std::swap(here.fd, up.fd);
@@ -158,7 +166,7 @@ Staging::Staging(const Destination& out, bool dir)
         }
     } else {
         handle.fd = ::openat(parent, name.c_str(), O_CLOEXEC | O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-        if (handle.fd < 0) ioError("无法创建加密文件");
+        if (handle.fd < 0) ioError("无法创建压缩包");
     }
     pending = true;
 }

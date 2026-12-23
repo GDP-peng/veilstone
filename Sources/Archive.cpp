@@ -55,17 +55,56 @@ struct Buffer {
     ~Buffer() { sodium_memzero(bytes.data(), bytes.size()); }
 };
 
+// Scan and pack use identical traversal and link checks. The scan never reads file contents.
+template<class Visitor>
+void walk(int fd, const std::string& relative, size_t depth, Visitor& visit) {
+    checkCancelled();
+    if (depth > maxDepth || relative.size() > 32768) throw Error("路径过长或超过 128 层目录。");
+    const auto st = fileStatus(fd);
+    const bool directory = S_ISDIR(st.st_mode);
+    visit(fd, relative, st);
+    if (directory) {
+#ifdef _WIN32
+        for (const auto& item : fs::directory_iterator(handlePath(fd))) {
+            checkCancelled();
+            const auto name = item.path().filename();
+            auto child = openSource(fd, name);
+            walk(child.fd, relative + "/" + pathText(name), depth + 1, visit);
+        }
+#else
+        // A separate open file description starts at the first entry on both passes.
+        FD copy(::openat(fd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (copy.fd < 0) ioError("无法打开子目录");
+        std::unique_ptr<DIR, decltype(&closedir)> dir(::fdopendir(copy.fd), closedir);
+        if (!dir) ioError("无法遍历目录");
+        copy.fd = -1; // fdopendir owns the duplicated descriptor.
+        while (true) {
+            checkCancelled();
+            errno = 0;
+            auto* item = ::readdir(dir.get());
+            if (!item) {
+                if (errno) ioError("读取目录失败");
+                break;
+            }
+            const std::string name(item->d_name);
+            if (name == "." || name == "..") continue;
+            auto child = openSource(fd, name);
+            walk(child.fd, relative + "/" + name, depth + 1, visit);
+        }
+#endif
+    }
+    requireUnchanged(fd, st);
+}
+
 struct Packer {
     archive* a;
     ArchiveIO& io;
-    Stats stats{};
+    Tracker& progress;
     Buffer buffer{};
 
-    void add(int fd, const std::string& relative, size_t depth) {
-        checkCancelled();
-        if (depth > maxDepth || relative.size() > 32768) throw Error("路径过长或超过 128 层目录。");
-        const auto st = fileStatus(fd);
+    void operator()(int fd, const std::string& relative, const auto& st) {
         const bool directory = S_ISDIR(st.st_mode);
+        progress.item(relative);
         Entry entry(archive_entry_new(), archive_entry_free);
         if (!entry) throw std::bad_alloc();
 #ifdef _WIN32
@@ -87,42 +126,11 @@ struct Packer {
                 if (archive_write_data(a, buffer.bytes.data(), length) != static_cast<la_ssize_t>(length))
                     io.check(a, ARCHIVE_FATAL);
                 remaining -= length;
+                progress.advance(length);
             }
-            stats.files++;
-            stats.bytes += st.st_size;
         }
         io.check(a, archive_write_finish_entry(a));
-        if (directory) {
-            stats.folders++;
-#ifdef _WIN32
-            for (const auto& item : fs::directory_iterator(handlePath(fd))) {
-                checkCancelled();
-                const auto name = item.path().filename();
-                auto child = openSource(fd, name);
-                add(child.fd, relative + "/" + pathText(name), depth + 1);
-            }
-#else
-            FD copy(::dup(fd));
-            if (copy.fd < 0) ioError("无法打开子目录");
-            std::unique_ptr<DIR, decltype(&closedir)> dir(::fdopendir(copy.fd), closedir);
-            if (!dir) ioError("无法遍历目录");
-            copy.fd = -1; // fdopendir owns the duplicated descriptor.
-            while (true) {
-                checkCancelled();
-                errno = 0;
-                auto* item = ::readdir(dir.get());
-                if (!item) {
-                    if (errno) ioError("读取目录失败");
-                    break;
-                }
-                const std::string name(item->d_name);
-                if (name == "." || name == "..") continue;
-                auto child = openSource(fd, name);
-                add(child.fd, relative + "/" + name, depth + 1);
-            }
-#endif
-        }
-        requireUnchanged(fd, st);
+        progress.finishItem(directory);
     }
 };
 
@@ -154,8 +162,11 @@ FD parentOf(int base, const std::string& path, std::string& leaf) {
 }
 
 void restoreFile(archive* a, ArchiveIO& io, archive_entry* entry, int parent,
-                 const std::string& leaf, Buffer& buffer, Stats& stats) {
+                 const std::string& leaf, Buffer& buffer, Tracker& progress) {
     const auto expected = archive_entry_size(entry);
+    const auto& p = progress.state;
+    if (p.done.files >= p.total.files || static_cast<uint64_t>(expected) > p.total.bytes - p.done.bytes)
+        throw Error("文件数量或大小与压缩包记录不一致。");
 #ifdef _WIN32
     auto out = windowsTarget(parent, leaf, false);
 #else
@@ -173,6 +184,7 @@ void restoreFile(archive* a, ArchiveIO& io, archive_entry* entry, int parent,
         if (n <= 0) io.check(a, ARCHIVE_FATAL);
         writeAll(out.fd, buffer.bytes.data(), static_cast<size_t>(n));
         remaining -= n;
+        progress.advance(static_cast<uint64_t>(n));
     }
     if (archive_entry_mtime_is_set(entry)) {
 #ifdef _WIN32
@@ -183,12 +195,27 @@ void restoreFile(archive* a, ArchiveIO& io, archive_entry* entry, int parent,
 #endif
     }
     out.finish();
-    stats.files++;
-    stats.bytes += expected;
+    progress.finishItem(false);
 }
 } // namespace
 
-Stats pack(int fd, const std::string& base, Encoder& sink) {
+Stats measure(int fd, const std::string& base, Tracker& progress) {
+    progress.begin(Step::Scan);
+    auto count = [&](int, const std::string& name, const auto& st) {
+        const bool dir = S_ISDIR(st.st_mode);
+        if (!dir) {
+            auto& bytes = progress.state.done.bytes;
+            if (static_cast<uint64_t>(st.st_size) > UINT64_MAX - bytes) throw Error("文件总大小超出范围。");
+            bytes += st.st_size;
+        }
+        progress.state.current = name;
+        progress.finishItem(dir);
+    };
+    walk(fd, base, 1, count);
+    return std::exchange(progress.state.done, {});
+}
+
+void pack(int fd, const std::string& base, Encoder& sink, Tracker& progress) {
     ArchiveIO io{&sink, nullptr};
     Writer owner(archive_write_new(), archive_write_free);
     archive* a = owner.get();
@@ -199,19 +226,19 @@ Stats pack(int fd, const std::string& base, Encoder& sink) {
     io.check(a, archive_write_set_bytes_per_block(a, 64 * 1024));
     io.check(a, archive_write_set_bytes_in_last_block(a, 1));
     io.check(a, archive_write_open(a, &io, nullptr, ArchiveIO::output, nullptr));
-    Packer packer{a, io};
+    Packer packer{a, io, progress};
     try {
-        packer.add(fd, base, 1);
+        walk(fd, base, 1, packer);
+        if (progress.state.done != progress.state.total) throw Error("扫描后文件数量或大小有变化，请重试。");
         io.check(a, archive_write_close(a));
     } catch (...) {
         archive_write_fail(a);
         throw;
     }
     sink.finish();
-    return packer.stats;
 }
 
-Stats unpack(Decoder& source, int targetDir) {
+void unpack(Decoder& source, int targetDir, Tracker& progress) {
     ArchiveIO io{nullptr, &source};
     Reader owner(archive_read_new(), archive_read_free);
     archive* a = owner.get();
@@ -222,7 +249,6 @@ Stats unpack(Decoder& source, int targetDir) {
     io.check(a, archive_read_open(a, &io, nullptr, ArchiveIO::input, nullptr));
     if (archive_filter_count(a) != 2 || archive_filter_code(a, 0) != ARCHIVE_FILTER_ZSTD)
         throw Error("压缩格式不受支持。");
-    Stats stats;
     Buffer buffer;
     archive_entry* entry = nullptr;
     while (true) {
@@ -245,22 +271,23 @@ Stats unpack(Decoder& source, int targetDir) {
         std::string relative(raw), name;
 #endif
         if (kind == AE_IFDIR && !relative.empty() && relative.back() == '/') relative.pop_back();
+        progress.item(relative);
         auto dir = parentOf(targetDir, relative, name);
         if (kind == AE_IFDIR) {
+            if (progress.state.done.folders >= progress.state.total.folders) throw Error("压缩包中的文件夹数量不一致。");
 #ifdef _WIN32
             windowsTarget(dir.fd, name, true);
 #else
             if (::mkdirat(dir.fd, name.c_str(), 0700)) ioError("无法创建目录，可能存在重名");
 #endif
-            stats.folders++;
+            progress.finishItem(true);
         } else {
-            restoreFile(a, io, entry, dir.fd, name, buffer, stats);
+            restoreFile(a, io, entry, dir.fd, name, buffer, progress);
         }
     }
-    if (!stats.files && !stats.folders) throw Error("归档中没有文件或目录。");
-    // The tar parser can finish before consuming the last encrypted record.
-    source.verify();
+    // The TAR parser can finish before consuming the last record.
+    if (source.verify() != progress.state.total || progress.state.done != progress.state.total)
+        throw Error("解压结果与压缩包记录的数量或大小不一致。");
     io.check(a, archive_read_close(a));
-    return stats;
 }
 } // namespace veil

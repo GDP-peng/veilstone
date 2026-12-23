@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 make windows veilstone
 mkdir -p dist
-name=Veilstone-0.1.0-Windows-x64
+name="Veilstone-$(cat VERSION)-Windows-x64"
 python3 - "dist/$name.zip" <<'PY'
 import hashlib
 from pathlib import Path
@@ -21,8 +21,9 @@ with tempfile.TemporaryDirectory(dir=".build") as tmp:
     sample.mkdir(parents=True)
     notices = content / "Notices"
     notices.mkdir()
-    (content / "veilstone.exe").write_bytes(Path("veilstone.exe").read_bytes())
-    (content / "LICENSE").write_bytes(Path("LICENSE").read_bytes())
+    binaries = ["Veilstone-Desktop.exe", "veilstone.exe"]
+    for name in [*binaries, "LICENSE", "CHANGELOG.md", "VERSION"]:
+        (content / name).write_bytes(Path(name).read_bytes())
     for path in (Path("windows/README.md"), Path("windows/README.en.md"), Path("windows/Veilstone-Test.cmd")):
         text = path.read_text().replace("\n", "\r\n")
         (content / path.name).write_bytes(text.encode("ascii" if path.suffix == ".cmd" else "utf-8-sig"))
@@ -34,8 +35,8 @@ with tempfile.TemporaryDirectory(dir=".build") as tmp:
     (notices / "LLVM.txt").write_bytes((tools / "LICENSE.TXT").read_bytes())
     for path in (tools / "x86_64-w64-mingw32/share/mingw32").glob("COPYING*"):
         (notices / path.name).write_bytes(path.read_bytes())
-    checksum = hashlib.sha256((content / "veilstone.exe").read_bytes()).hexdigest()
-    (content / "SHA256.txt").write_bytes((checksum + "  veilstone.exe\n").encode())
+    checksums = [hashlib.sha256((content / name).read_bytes()).hexdigest() + "  " + name for name in binaries]
+    (content / "SHA256.txt").write_bytes(("\n".join(checksums) + "\n").encode())
     package = folder / "out.zip"
     with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as z:
         for path in sorted(content.rglob("*")):

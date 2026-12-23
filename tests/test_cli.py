@@ -41,17 +41,41 @@ class TestVeilstone(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if success else 1, (args, result.stderr))
         return result.stdout.decode().rstrip("\n")
 
+    def test_every_command_requires_a_password(self):
+        encrypted = Path(self.use("compress", self.src))
+        before = set(self.root.iterdir())
+        for command in ("compress", "encrypt", "verify", "extract", "decrypt"):
+            source = self.src if command in ("compress", "encrypt") else encrypted
+            for args, data in (([], b""), (["--password-stdin"], b""),
+                               (["--password-stdin"], b"\n"), (["--password-stdin"], b"\r\n")):
+                with self.subTest(command=command, args=args, data=data):
+                    result = subprocess.run([EXE, command, source, *args], input=data, cwd=self.root,
+                                            capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertFalse(result.stdout)
+                    self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_compress_encrypts_and_extract_requires_original_password(self):
+        packed = Path(self.use("compress", self.src)).rename(self.root / "renamed")
+        self.use("verify", packed, password="wrong", success=False)
+        self.use("extract", packed, "-o", "blocked", password="wrong", success=False)
+        self.assertFalse((self.root / "blocked").exists())
+        self.use("verify", packed)
+        output = Path(self.use("extract", packed))
+        self.assertEqual(digest(output / self.src.name), digest(self.src))
+
     def test_docx_default_names_and_fresh_randomness(self):
         original = digest(self.src)
         a = Path(self.use("encrypt", self.src))
-        b = Path(self.use("encrypt", self.src))
+        b = Path(self.use("compress", self.src))
         self.assertNotEqual(a, b)
         self.assertEqual(a.parent, self.root)
         self.assertRegex(a.name, "^[a-f0-9]{20}$")
         self.assertEqual(stat.S_IMODE(a.stat().st_mode), 0o600)
         self.assertNotEqual(a.read_bytes(), b.read_bytes())
-        for marker in (self.src.name.encode(), b"word/document.xml", b"[Content_Types].xml"):
-            self.assertNotIn(marker, a.read_bytes())
+        for packed in (a, b):
+            for marker in (self.src.name.encode(), b".docx", b"word/document.xml", b"[Content_Types].xml"):
+                self.assertNotIn(marker, packed.read_bytes())
         before = set(self.root.iterdir())
         self.use("verify", a)
         self.assertEqual(set(self.root.iterdir()), before)
@@ -156,6 +180,43 @@ class TestVeilstone(unittest.TestCase):
         os.write(primary, b"q\n")
         self.assertEqual(p.wait(timeout=5), 0)
         self.assertEqual(set(self.root.iterdir()), {self.src})
+
+    def test_interactive_requires_password_and_shows_progress(self):
+        primary, tty = pty.openpty()
+        self.addCleanup(os.close, primary)
+        self.addCleanup(os.close, tty)
+        p = subprocess.Popen([EXE], cwd=self.root, stdin=tty, stdout=tty, stderr=tty)
+        self.addCleanup(lambda: p.kill() if p.poll() is None else None)
+        def until(marker):
+            output = bytearray()
+            while marker.encode() not in output:
+                self.assertTrue(select.select([primary], [], [], 8)[0], output)
+                output.extend(os.read(primary, 4096))
+            return output
+        until("选择操作")
+        for command in (b"1", b"3", b"2"):
+            for blank in (True, False):
+                before = set(self.root.iterdir())
+                os.write(primary, command + b"\n")
+                until("拖入")
+                os.write(primary, (str(self.src).encode() if command == b"1" else b"") + b"\n")
+                until("设置密码" if command == b"1" else "输入密码")
+                if blank:
+                    os.write(primary, b"\n")
+                    self.assertIn("密码不能为空".encode(), until("选择操作"))
+                    self.assertEqual(set(self.root.iterdir()), before)
+                    continue
+                os.write(primary, PASSWORD.encode() + b"\n")
+                if command == b"1":
+                    until("再次输入密码")
+                    os.write(primary, PASSWORD.encode() + b"\n")
+                text = until("选择操作")
+                self.assertNotIn(PASSWORD.encode(), text)
+                self.assertIn(b"100%", text)
+        os.write(primary, b"q\n")
+        self.assertEqual(p.wait(timeout=5), 0)
+        restored = next(self.root.glob("restored-*")) / self.src.name
+        self.assertEqual(digest(restored), digest(self.src))
 
     @unittest.skipUnless(os.environ.get("VEILSTONE_LARGE"), "set VEILSTONE_LARGE=1 for the 1 GiB test")
     def test_one_gibibyte(self):

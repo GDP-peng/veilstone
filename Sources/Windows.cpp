@@ -193,7 +193,8 @@ bool readLine(std::string& text) {
 }
 void readWindowsPassword(Password& password, const char* prompt) {
     InputLine line;
-    if (!line.read(prompt) || !line.length) throw Error("密码不能为空。");
+    if (!line.read(prompt)) throw Error("未收到密码输入，操作已停止。");
+    if (!line.length) return;
     int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, line.data.data(), line.length,
                                   password.value.data(), 1024, nullptr, nullptr);
     if (!size) throw Error("密码应为有效的 Unicode 文本，最多 1024 个 UTF-8 字节。");
@@ -206,6 +207,7 @@ void installSignals() {
     static ConsoleOutput err(std::cerr, STD_ERROR_HANDLE);
     _setmode(STDIN_FILENO, _O_BINARY);
 }
+void setCancelled(bool value) { InterlockedExchange(&stopped, value ? 1 : 0); }
 void checkCancelled() {
     if (InterlockedCompareExchange(&stopped, 0, 0)) throw Error("操作已取消。");
 }
